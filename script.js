@@ -1,30 +1,23 @@
 let amtOfGames = "all";
 const gameAmtSelection = document.getElementById("amtOfGamesSelection");
+let standingsData = null;
 
 if (gameAmtSelection) {
     gameAmtSelection.addEventListener("change", async function () {
-
         amtOfGames = this.value;
-
-        const [teamIDs, gameLogs] = await Promise.all([
-            loadCSV("ids.csv"),
-            loadCSV("data.csv")
-        ]);
-
-        await rankTeamsByWinPercentage(teamIDs, gameLogs);
-
+        if (!standingsData) return;
+        await rankTeamsByWinPercentage(standingsData.teamIDs, standingsData.gameLogs, standingsData.seasonTeams);
         updateTierVisibility();
     });
 }
 
 function updateTierVisibility() {
-    const naSection = document.getElementById("naSection");
+    const isSeasonSelected = amtOfGames.startsWith("season:");
+    document.getElementById("tierSections").hidden = isSeasonSelected;
+    document.getElementById("seasonStandings").hidden = !isSeasonSelected;
 
-    if (amtOfGames === "all") {
-        naSection.style.display = "block";
-    } else {
-        naSection.style.display = "none";
-    }
+    const naSection = document.getElementById("naSection");
+    naSection.hidden = amtOfGames !== "all" || isSeasonSelected;
 }
 
 async function loadCSV(url) {
@@ -35,9 +28,38 @@ async function loadCSV(url) {
 }
 
 function parseCSV(text) {
-    // Convert each CSV line into an array of column values.
-    const rows = text.trim().split(/\r?\n/);
-    return rows.map(row => row.split(","));
+    const rows = [];
+    let row = [];
+    let value = "";
+    let inQuotes = false;
+
+    for (let index = 0; index < text.length; index++) {
+        const character = text[index];
+
+        if (character === '"' && inQuotes && text[index + 1] === '"') {
+            value += '"';
+            index++;
+        } else if (character === '"') {
+            inQuotes = !inQuotes;
+        } else if (character === "," && !inQuotes) {
+            row.push(value);
+            value = "";
+        } else if (character === "\n" && !inQuotes) {
+            row.push(value.replace(/\r$/, ""));
+            rows.push(row);
+            row = [];
+            value = "";
+        } else {
+            value += character;
+        }
+    }
+
+    if (value || row.length) {
+        row.push(value.replace(/\r$/, ""));
+        rows.push(row);
+    }
+
+    return rows;
 }
 
 function formatLastUpdated(value) {
@@ -97,9 +119,27 @@ function populateTeamSelect(select, teamIDs, excludedIndex, selectedIndex) {
 
 async function initStandings() {
     updateLastUpdatedDisplay();
-    const teamIDs = await loadCSV("ids.csv");
-    const gameLogs = await loadCSV("data.csv");
-    rankTeamsByWinPercentage(teamIDs, gameLogs);
+    const [teamIDs, gameLogs, seasonTeams] = await Promise.all([
+        loadCSV("ids.csv"),
+        loadCSV("data.csv"),
+        loadCSV("seasonTeams.csv")
+    ]);
+    standingsData = { teamIDs, gameLogs, seasonTeams };
+    populateSeasonOptions(gameLogs);
+    await rankTeamsByWinPercentage(teamIDs, gameLogs, seasonTeams);
+    updateTierVisibility();
+}
+
+function populateSeasonOptions(gameLogs) {
+    const select = document.getElementById("amtOfGamesSelection");
+    const seasons = [...new Set(gameLogs.slice(1).map(game => game[0]).filter(Boolean))].reverse();
+
+    seasons.forEach(season => {
+        const option = document.createElement("option");
+        option.value = `season:${season}`;
+        option.textContent = season;
+        select.appendChild(option);
+    });
 }
 
 async function initMisc() {
@@ -176,7 +216,109 @@ async function allTimeRecord(games, team){
     return [team[0], wins, losses, winPercentage];
 }
 
-async function rankTeamsByWinPercentage(teamIDs, gameLogs){
+async function renderSeasonStandings(gameLogs, seasonTeams, season) {
+    const container = document.getElementById("seasonStandings");
+    container.replaceChildren();
+
+    const seasonGames = gameLogs.filter(game => game[0] === season);
+    const activeTeamIDs = new Set(seasonGames.flatMap(game => [game[2], game[3]]));
+    const teams = await Promise.all(seasonTeams
+        .filter(team => team[0] === season && activeTeamIDs.has(team[1]))
+        .map(async team => ({
+            name: team[2],
+            division: team[3],
+            record: await allTimeRecord(seasonGames, [team[2], team[3], team[1]]),
+            divisionOrder: team[4] === undefined ? 0 : Number(team[4])
+        })));
+    const divisions = new Map();
+
+    teams.forEach(team => {
+        if (!divisions.has(team.division)) divisions.set(team.division, []);
+        divisions.get(team.division).push(team);
+    });
+
+    const divisionRank = name => {
+        if (/platinum/i.test(name)) return 4;
+        if (/gold/i.test(name)) return 3;
+        if (/silver/i.test(name)) return 2;
+        if (/bronze/i.test(name)) return 1;
+        return 0;
+    };
+    const bronzeDivisionRank = name => {
+        if (/upper bronze/i.test(name)) return 2;
+        if (/lower bronze/i.test(name)) return 1;
+        return 0;
+    };
+    const divisionNames = [...divisions.keys()].sort((a, b) =>
+        divisionRank(b) - divisionRank(a) ||
+        bronzeDivisionRank(b) - bronzeDivisionRank(a) ||
+        (divisions.get(a)[0].divisionOrder - divisions.get(b)[0].divisionOrder) ||
+        a.localeCompare(b)
+    );
+
+    divisionNames.forEach(division => {
+        const section = document.createElement("div");
+        section.className = "tier-section";
+        const heading = document.createElement("h2");
+        heading.className = "tier-header";
+        heading.textContent = division;
+
+        if (/platinum/i.test(division)) {
+            heading.style.backgroundColor = "#e5b4f4";
+            heading.style.color = "#333";
+        } else if (/gold/i.test(division)) {
+            heading.style.backgroundColor = "#ffd700";
+            heading.style.color = "#333";
+        } else if (/silver/i.test(division)) {
+            heading.style.backgroundColor = "#c0c0c0";
+            heading.style.color = "#333";
+        } else if (/bronze/i.test(division)) {
+            heading.style.backgroundColor = "#cd7f32";
+            heading.style.color = "white";
+        }
+
+        const table = document.createElement("table");
+        const thead = document.createElement("thead");
+        const headerRow = document.createElement("tr");
+        ["Team Name", "Wins", "Losses", "Win Rate"].forEach(value => {
+            const cell = document.createElement("th");
+            cell.textContent = value;
+            headerRow.appendChild(cell);
+        });
+        thead.appendChild(headerRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        divisions.get(division)
+            .map(team => team.record)
+            .sort((a, b) => b[3] - a[3])
+            .forEach(team => {
+                const row = document.createElement("tr");
+                team.forEach(value => {
+                    const cell = document.createElement("td");
+                    cell.textContent = value;
+                    row.appendChild(cell);
+                });
+                tbody.appendChild(row);
+            });
+        table.appendChild(tbody);
+        section.appendChild(heading);
+        section.appendChild(table);
+        container.appendChild(section);
+    });
+
+    if (!teams.length) {
+        container.textContent = `No active teams found for ${season}.`;
+    }
+}
+
+async function rankTeamsByWinPercentage(teamIDs, gameLogs, seasonTeams = []){
+    if (amtOfGames.startsWith("season:")) {
+        await renderSeasonStandings(gameLogs.slice(1), seasonTeams.slice(1), amtOfGames.slice("season:".length));
+        return;
+    }
+
+    document.getElementById("seasonStandings").replaceChildren();
     let bronzeStats = [];
     let silverStats = [];
     let goldStats = [];
