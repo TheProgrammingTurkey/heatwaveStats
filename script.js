@@ -117,6 +117,37 @@ function populateTeamSelect(select, teamIDs, excludedIndex, selectedIndex) {
     select.value = selectedOption ? String(selectedIndex) : select.options[0]?.value;
 }
 
+function mostPlayedOpponentIndex(team, teamIDs, gameLogs, selectedTeamIndex) {
+    const teamIndexById = new Map();
+    teamIDs.slice(1).forEach((candidate, index) => {
+        candidate.slice(2).filter(Boolean).forEach(teamId => {
+            teamIndexById.set(teamId, index + 1);
+        });
+    });
+
+    const opponentCounts = new Map();
+    gameLogs.slice(1).forEach(game => {
+        let opponentId;
+        if (team.includes(game[2])) {
+            opponentId = game[3];
+        } else if (team.includes(game[3])) {
+            opponentId = game[2];
+        } else {
+            return;
+        }
+
+        const opponentIndex = teamIndexById.get(opponentId);
+        if (opponentIndex === undefined || opponentIndex === selectedTeamIndex) return;
+        opponentCounts.set(opponentIndex, (opponentCounts.get(opponentIndex) || 0) + 1);
+    });
+
+    const mostPlayed = [...opponentCounts.entries()].sort((a, b) =>
+        b[1] - a[1] ||
+        teamIDs[a[0]][0].localeCompare(teamIDs[b[0]][0])
+    );
+    return mostPlayed.length ? mostPlayed[0][0] : null;
+}
+
 async function initStandings() {
     updateLastUpdatedDisplay();
     const [teamIDs, gameLogs, seasonTeams] = await Promise.all([
@@ -150,24 +181,38 @@ async function initMisc() {
 
 async function initTeamData() {
     updateLastUpdatedDisplay();
-    const teamIDs = await loadCSV("ids.csv");
-    const gameLogs = await loadCSV("data.csv");
+    const [teamIDs, gameLogs, seasonTeams] = await Promise.all([
+        loadCSV("ids.csv"),
+        loadCSV("data.csv"),
+        loadCSV("seasonTeams.csv")
+    ]);
     const teamSelect = document.getElementById("selectedTeam");
     const opponentSelect = document.getElementById("opponentTeam");
     let selectedTeamIndex = 7;
-    let opponentIndex = 5;
+    let opponentIndex = mostPlayedOpponentIndex(
+        teamIDs[selectedTeamIndex],
+        teamIDs,
+        gameLogs,
+        selectedTeamIndex
+    );
 
     populateTeamSelect(teamSelect, teamIDs, null, selectedTeamIndex);
     populateTeamSelect(opponentSelect, teamIDs, selectedTeamIndex, opponentIndex);
 
     const updateTeamData = () => {
         const selectedTeam = teamIDs[selectedTeamIndex];
-        teamResultsHistory(selectedTeam, teamIDs, gameLogs);
+        teamResultsHistory(selectedTeam, teamIDs, gameLogs, seasonTeams);
         teamVSteam(gameLogs, selectedTeam, teamIDs[opponentIndex]);
     };
 
     teamSelect.addEventListener("change", () => {
         selectedTeamIndex = Number(teamSelect.value);
+        opponentIndex = mostPlayedOpponentIndex(
+            teamIDs[selectedTeamIndex],
+            teamIDs,
+            gameLogs,
+            selectedTeamIndex
+        );
         populateTeamSelect(opponentSelect, teamIDs, selectedTeamIndex, opponentIndex);
         opponentIndex = Number(opponentSelect.value);
         updateTeamData();
@@ -184,6 +229,8 @@ async function initTeamData() {
 async function allTimeRecord(games, team){
     let wins = 0;
     let losses = 0;
+    let goalsFor = 0;
+    let goalsAgainst = 0;
     // Count a win or loss whenever this team appears in a completed game.
     games = [...games].reverse();
     for (const game of games) {
@@ -194,6 +241,8 @@ async function allTimeRecord(games, team){
             break;
         }
         if(team.includes(game[2])){
+            goalsFor += parseInt(game[4]);
+            goalsAgainst += parseInt(game[5]);
             if(parseInt(game[4]) > parseInt(game[5])){
                 wins++;
             } else if(parseInt(game[4]) < parseInt(game[5])){
@@ -202,6 +251,8 @@ async function allTimeRecord(games, team){
         }
 
         if(team.includes(game[3])){
+            goalsFor += parseInt(game[5]);
+            goalsAgainst += parseInt(game[4]);
             if(parseInt(game[5]) > parseInt(game[4])){
                 wins++;
             } else if(parseInt(game[5]) < parseInt(game[4])){
@@ -210,25 +261,47 @@ async function allTimeRecord(games, team){
         }
     }
     if(wins + losses === 0) {
-        return [team[0], wins, losses, "N/A"];
+        return [team[0], wins, losses, "N/A", goalsFor - goalsAgainst];
     }
     let winPercentage = Math.round((wins/(wins+losses))*1000)/1000;
-    return [team[0], wins, losses, winPercentage];
+    return [team[0], wins, losses, winPercentage, goalsFor - goalsAgainst];
 }
 
-async function renderSeasonStandings(gameLogs, seasonTeams, season) {
-    const container = document.getElementById("seasonStandings");
-    container.replaceChildren();
+function compareTeamRecords(a, b) {
+    const aGamesPlayed = Number(a[1]) + Number(a[2]);
+    const bGamesPlayed = Number(b[1]) + Number(b[2]);
+    const aWinRate = aGamesPlayed ? Number(a[1]) / aGamesPlayed : -1;
+    const bWinRate = bGamesPlayed ? Number(b[1]) / bGamesPlayed : -1;
+    return (bWinRate - aWinRate) ||
+        (b[4] - a[4]) ||
+        a[0].localeCompare(b[0]);
+}
 
-    const seasonGames = gameLogs.filter(game => game[0] === season);
-    const activeTeamIDs = new Set(seasonGames.flatMap(game => [game[2], game[3]]));
+function formatPlacement(placement) {
+    const lastTwoDigits = placement % 100;
+    const suffix = lastTwoDigits >= 11 && lastTwoDigits <= 13
+        ? "th"
+        : ({ 1: "st", 2: "nd", 3: "rd" }[placement % 10] || "th");
+    return `${placement}${suffix}`;
+}
+
+function formatSeasonDivision(season, division) {
+    return season === "Fall 2024" ? division.replace(/\s+League$/i, "") : division;
+}
+
+async function getSeasonStandings(gameLogs, seasonTeams, season) {
+    const regularSeasonGames = gameLogs.filter(game =>
+        game[0] === season && game[6] === "Regular Season"
+    );
+    const activeTeamIDs = new Set(regularSeasonGames.flatMap(game => [game[2], game[3]]));
     const teams = await Promise.all(seasonTeams
         .filter(team => team[0] === season && activeTeamIDs.has(team[1]))
         .map(async team => ({
+            id: team[1],
             name: team[2],
             division: team[3],
-            record: await allTimeRecord(seasonGames, [team[2], team[3], team[1]]),
-            divisionOrder: team[4] === undefined ? 0 : Number(team[4])
+            divisionOrder: team[4] === undefined ? 0 : Number(team[4]),
+            record: await allTimeRecord(regularSeasonGames, [team[2], team[3], team[1]])
         })));
     const divisions = new Map();
 
@@ -256,12 +329,21 @@ async function renderSeasonStandings(gameLogs, seasonTeams, season) {
         a.localeCompare(b)
     );
 
-    divisionNames.forEach(division => {
+    return { teams, divisions, divisionNames };
+}
+
+async function renderSeasonStandings(gameLogs, seasonTeams, season) {
+    const container = document.getElementById("seasonStandings");
+    container.replaceChildren();
+
+    const standings = await getSeasonStandings(gameLogs, seasonTeams, season);
+
+    standings.divisionNames.forEach(division => {
         const section = document.createElement("div");
         section.className = "tier-section";
         const heading = document.createElement("h2");
         heading.className = "tier-header";
-        heading.textContent = division;
+        heading.textContent = formatSeasonDivision(season, division);
 
         if (/platinum/i.test(division)) {
             heading.style.backgroundColor = "#e5b4f4";
@@ -289,12 +371,12 @@ async function renderSeasonStandings(gameLogs, seasonTeams, season) {
         table.appendChild(thead);
 
         const tbody = document.createElement("tbody");
-        divisions.get(division)
+        standings.divisions.get(division)
             .map(team => team.record)
-            .sort((a, b) => b[3] - a[3])
+            .sort(compareTeamRecords)
             .forEach(team => {
                 const row = document.createElement("tr");
-                team.forEach(value => {
+                team.slice(0, 4).forEach(value => {
                     const cell = document.createElement("td");
                     cell.textContent = value;
                     row.appendChild(cell);
@@ -307,7 +389,7 @@ async function renderSeasonStandings(gameLogs, seasonTeams, season) {
         container.appendChild(section);
     });
 
-    if (!teams.length) {
+    if (!standings.teams.length) {
         container.textContent = `No active teams found for ${season}.`;
     }
 }
@@ -324,41 +406,29 @@ async function rankTeamsByWinPercentage(teamIDs, gameLogs, seasonTeams = []){
     let goldStats = [];
     let platinumStats = [];
     let naStats = [];
+    const regularSeasonGames = gameLogs.filter(game => game[6] === "Regular Season");
     // Calculate each team once and place it in the matching division.
     for (const team of teamIDs) {
         if(team[1] == "Bronze"){
-            bronzeStats.push(await allTimeRecord(gameLogs, team));
+            bronzeStats.push(await allTimeRecord(regularSeasonGames, team));
         }
         else if(team[1] == "Silver"){
-            silverStats.push(await allTimeRecord(gameLogs, team));
+            silverStats.push(await allTimeRecord(regularSeasonGames, team));
         }
         else if(team[1] == "Gold"){
-            goldStats.push(await allTimeRecord(gameLogs, team));
+            goldStats.push(await allTimeRecord(regularSeasonGames, team));
         }
         else if(team[1] == "Platinum"){
-            platinumStats.push(await allTimeRecord(gameLogs, team));
+            platinumStats.push(await allTimeRecord(regularSeasonGames, team));
         }
         else if(team[1] == "N/A"){
-            naStats.push(await allTimeRecord(gameLogs, team));
+            naStats.push(await allTimeRecord(regularSeasonGames, team));
         }
     }
 
     // Sort every division from highest to lowest win percentage.
-    bronzeStats.sort((a, b) => {
-        return b[3] - a[3];
-    });
-    silverStats.sort((a, b) => {
-        return b[3] - a[3];
-    });
-    goldStats.sort((a, b) => {
-        return b[3] - a[3];
-    });
-    platinumStats.sort((a, b) => {
-        return b[3] - a[3];
-    });
-    naStats.sort((a, b) => {
-        return b[3] - a[3];
-    });
+    [bronzeStats, silverStats, goldStats, platinumStats, naStats]
+        .forEach(teams => teams.sort(compareTeamRecords));
 
     // Match each stats array to the tbody ID in index.html.
     const statsByTier = {
@@ -483,7 +553,7 @@ async function teamVSteam(games, team1, team2){
     });
 }
 
-async function teamResultsHistory(team, teamIDs, games){
+async function teamResultsHistory(team, teamIDs, games, seasonTeams){
     let gameLogs = [];
     let wins = 0;
     let losses = 0;
@@ -491,9 +561,6 @@ async function teamResultsHistory(team, teamIDs, games){
     let goalsAgainst = 0;
     let season = "";
     let seasonResults = [];
-    let seasonWins = 0;
-    let seasonLosses = 0;
-    let seasonRecords = [];
 
     // Count a win or loss whenever this team appears in a completed game.
     games.forEach(game => {
@@ -501,22 +568,17 @@ async function teamResultsHistory(team, teamIDs, games){
             if(season !== "" && seasonResults.length > 0){
                 gameLogs.push({ type: "season", season });
                 gameLogs.push(...seasonResults);
-                seasonRecords.push([season, seasonWins, seasonLosses]);
             }
             season = game[0];
             seasonResults = [];
-            seasonWins = 0;
-            seasonLosses = 0;
         }
 
         if(team.includes(game[2])){
             if(parseInt(game[4]) > parseInt(game[5])){
                 wins++;
-                seasonWins++;
                 seasonResults.push({ type: "result", winner: "W vs " + teamNameFromId(teamIDs, game[3]), score: `${game[4]}-${game[5]}`});
             } else if(parseInt(game[4]) < parseInt(game[5])){
                 losses++;
-                seasonLosses++;
                 seasonResults.push({ type: "result", winner: "L vs " + teamNameFromId(teamIDs, game[3]), score: `${game[5]}-${game[4]}`});
             }
             goalsFor+=parseInt(game[4]);
@@ -526,18 +588,13 @@ async function teamResultsHistory(team, teamIDs, games){
         if(team.includes(game[3])){
             if(parseInt(game[5]) > parseInt(game[4])){
                 wins++;
-                seasonWins++;
                 seasonResults.push({ type: "result", winner: "W vs " + teamNameFromId(teamIDs, game[2]), score: `${game[5]}-${game[4]}`});
             } else if(parseInt(game[5]) < parseInt(game[4])){
                 losses++;
-                seasonLosses++;
                 seasonResults.push({ type: "result", winner: "L vs " + teamNameFromId(teamIDs, game[2]), score: `${game[4]}-${game[5]}`});
             }
             goalsFor+=parseInt(game[5]);
             goalsAgainst+=parseInt(game[4]);
-        }
-        if(games.indexOf(game) == games.length-1 && seasonResults.length > 0){
-            seasonRecords.push([season, seasonWins, seasonLosses]);
         }
     });
 
@@ -577,14 +634,36 @@ async function teamResultsHistory(team, teamIDs, games){
     tableBody = document.getElementById("seasonResults").getElementsByClassName("historicalResults")[0];
     tableBody.replaceChildren();
 
-    seasonRecords.forEach(record => {
+    const historicalTeams = seasonTeams.slice(1);
+    const teamSeasonIDs = new Set(team.slice(2).filter(Boolean));
+    const selectedTeamSeasons = historicalTeams.filter(seasonTeam => teamSeasonIDs.has(seasonTeam[1]));
+    const seasons = [...new Set(selectedTeamSeasons.map(seasonTeam => seasonTeam[0]))];
+    const seasonRecords = await Promise.all(seasons.map(async currentSeason => {
+        const selectedSeasonTeam = selectedTeamSeasons.find(seasonTeam => seasonTeam[0] === currentSeason);
+        const standings = await getSeasonStandings(games.slice(1), historicalTeams, currentSeason);
+        const divisionStandings = standings.teams
+            .filter(seasonTeam => seasonTeam.division === selectedSeasonTeam[3])
+            .sort((a, b) => compareTeamRecords(a.record, b.record));
+        const placement = divisionStandings.findIndex(seasonTeam => seasonTeam.id === selectedSeasonTeam[1]) + 1;
+        const record = divisionStandings.find(seasonTeam => seasonTeam.id === selectedSeasonTeam[1]);
+
+        if (!record || placement === 0) return null;
+        return [
+            currentSeason,
+            selectedSeasonTeam[2],
+            formatSeasonDivision(currentSeason, selectedSeasonTeam[3]),
+            formatPlacement(placement),
+            `${record.record[1]}-${record.record[2]}`
+        ];
+    }));
+
+    seasonRecords.filter(Boolean).forEach(record => {
         const row = document.createElement("tr");
-        const curSeason = document.createElement("td");
-        curSeason.textContent = record[0];
-        const seasonRecord = document.createElement("td");
-        seasonRecord.textContent = record[1] + "-" + record[2];
-        row.append(curSeason);
-        row.append(seasonRecord);
+        record.forEach(value => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            row.appendChild(cell);
+        });
         tableBody.appendChild(row);
     });
 }

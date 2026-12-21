@@ -181,6 +181,42 @@ h1 {
     border-radius: 10px;
 }
 
+#seasonResults.block:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    width: auto;
+}
+
+#seasonResults table tbody {
+    max-height: none;
+    overflow-y: visible;
+}
+
+#seasonResults table th:nth-child(1),
+#seasonResults table td:nth-child(1) {
+    width: 16%;
+}
+
+#seasonResults table th:nth-child(2),
+#seasonResults table td:nth-child(2) {
+    width: 26%;
+}
+
+#seasonResults table th:nth-child(3),
+#seasonResults table td:nth-child(3) {
+    width: 24%;
+}
+
+#seasonResults table th:nth-child(4),
+#seasonResults table td:nth-child(4) {
+    width: 16%;
+}
+
+#seasonResults table th:nth-child(5),
+#seasonResults table td:nth-child(5) {
+    width: 18%;
+}
+
 /* Center the last block if it's alone on its row */
 .block:last-child:nth-child(odd) {
     grid-column: 1 / -1;
@@ -411,6 +447,16 @@ th:nth-child(n+2) {
     }
     .block{
         margin: 20px;
+    }
+    #seasonResults {
+        margin: 20px 0;
+        padding: 20px 12px;
+    }
+    #seasonResults table th,
+    #seasonResults table td {
+        padding: 8px 4px;
+        font-size: 11px;
+        overflow-wrap: anywhere;
     }
 }
 
